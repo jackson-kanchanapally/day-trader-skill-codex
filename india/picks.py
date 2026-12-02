@@ -76,6 +76,8 @@ DEFAULTS = {
     'learn_min_trades': 8,           # closed paper trades with a trait before it can become a lesson
     'learn_penalty': 10,             # points subtracted per active lesson
     'learn_max_penalty': 20,         # cap on the total subtracted from one setup
+    'learn_rules': 'decide',         # decide | advise | off: entry rules tested on every alert (india.picks_learn);
+                                     # one is used only once proven against luck, "advise" never uses them
     'events': 'skip',                # skip | flag | off: results/board meetings/ex-dates (india.events)
     'live_updates': True,            # Telegram message when a paper trade triggers, hits T1, exits or is cancelled
     'settle_minutes': 10,            # --serve paper-trade cadence (5-30); live updates arrive this often
@@ -484,6 +486,17 @@ def format_pick(i, p):
         '• Plan reward ≈ %s (T1 %s / T2 %s net) · R:R 1:2' % (inr(p['net_plan'], 0), inr(p['net_t1'], 0), inr(p['net_t2'], 0)),
         '• Support %s · Resistance %s' % (inr(p['support']), inr(p['resistance'])),
     ]
+    rules = p.get('rules') or []
+    if 'gap_gate' in rules and f.get('atr'):
+        lines.insert(lines.index('<b>Exit plan</b>') - 1, '• Learned rule: skip if it opens %s %s (0.25 ATR %s the close)' % (
+            'below' if buy else 'above', inr(f['close'] - (1 if buy else -1) * GAP_GATE_ATR * f['atr']),
+            'below' if buy else 'above'))
+    if 'nifty_gate' in rules:
+        lines.insert(lines.index('<b>Exit plan</b>') - 1, '• Learned rule: skip if NIFTY at 09:30 is %s its previous close' % (
+            'below' if buy else 'above'))
+    if 'orb_entry' in rules:
+        lines.insert(lines.index('<b>Exit plan</b>') - 1, '• Learned rule: if the 09:15-09:30 %s %s is nearer, enter on its break '
+                     '(same stop distance and targets in R)' % ('high' if buy else 'low', '+ 0.1%' if buy else '- 0.1%'))
     lines += ['%s %s' % ('📅' if flag.startswith(('Board meeting', 'Ex-date')) else '⚠️', e(flag)) for flag in p['flags']]
     for lesson in p.get('lessons') or []:
         lines.append('📚 −%d: %s' % (lesson['penalty'], e(lesson['evidence'])))
@@ -664,6 +677,8 @@ def load_config(path):
     for key, low in (('learn_min_trades', 3), ('learn_penalty', 0), ('learn_max_penalty', 0)):
         if not isinstance(cfg[key], int) or isinstance(cfg[key], bool) or not low <= cfg[key] <= 100:
             raise ValueError('%s must be a whole number from %d to 100' % (key, low))
+    if cfg['learn_rules'] not in ('decide', 'advise', 'off'):
+        raise ValueError('learn_rules must be "decide", "advise" or "off"')
     if cfg['events'] not in ('skip', 'flag', 'off'):
         raise ValueError('events must be "skip", "flag" or "off"')
     if not isinstance(cfg['live_updates'], bool):
@@ -813,6 +828,10 @@ def run(cfg, now, fetch=fetch_yahoo_daily, calendar=None, log=lambda msg: None, 
         log('events: %s; skipped %d, flagged %d' % (event_ctx['source'] or 'unavailable',
                                                    len(event_ctx['skipped']), len(event_ctx['flagged'])))
     picks = select(evaluated, cfg, sectors)
+    rules = load_rules(cfg['state_dir']) if cfg['learn_rules'] == 'decide' else []
+    for p in picks:
+        if rules:
+            p['rules'] = list(rules)
     ctx = {'trade_date': day, 'events': event_ctx,
            'data_date': data_day.isoformat(), 'bias': bias, 'market': market,
            'universe': len(symbols), 'universe_source': source, 'scanned': scanned,
@@ -888,6 +907,97 @@ def fetch_yahoo_5m(symbol, day, now):
     raise ValueError('Yahoo 5m: ' + last)
 
 
+def _trade_base(plan):
+    return {'symbol': plan['symbol'], 'side': plan['side'], 'score': plan['score'], 'qty_planned': plan['qty'],
+            'entry_planned': plan['entry'], 'stop': plan['stop'], 'target1': plan['target1'],
+            'target2': plan['target2'], 'no_chase': plan['no_chase'], 'max_loss_planned': plan['max_loss'],
+            'events': [], 'net_pnl': None, 'r_multiple': None}
+
+
+# Entry rules the alerts learn (india.picks_learn). Each is fixed in advance -- nothing is fitted --
+# and is decided by 09:30 from candles already complete, so it can be tested on any past alert.
+RULES = {
+    'gap_gate': 'Skip when the stock opens more than 0.25 ATR against the signal close',
+    'nifty_gate': 'Skip when NIFTY at 09:30 is on the wrong side of its previous close',
+    'orb_entry': 'Enter on a break of the 09:15-09:30 range when that is nearer than the planned entry',
+}
+GAP_GATE_ATR = 0.25
+RANGE_END = dt.time(9, 30)
+
+
+def _sign(plan):
+    return 1 if plan['side'] == 'BUY' else -1
+
+
+def rule_gate(rule, plan, bars, market=None, prev_close=None):
+    """For a gate rule: the reason to skip the alert, or None to trade it (also when it cannot be decided)."""
+    sign = _sign(plan)
+    if rule == 'gap_gate':
+        f = plan.get('features') or {}
+        if not bars or bars[0][0].time() != dt.time(9, 15) or not f.get('atr') or not f.get('close'):
+            return None
+        gap = sign * (bars[0][1] - f['close']) / f['atr']
+        return 'opened %.2f ATR against the signal close' % -gap if gap < -GAP_GATE_ATR else None
+    if rule == 'nifty_gate':
+        last = [b for b in market or [] if b[0].time() < RANGE_END]
+        if not prev_close or not last or (last[-1][0] + dt.timedelta(minutes=5)).time() != RANGE_END:
+            return None
+        move = (last[-1][4] / prev_close - 1) * 100
+        return 'NIFTY %+.2f%% at 09:30, against the trade' % move if sign * move < 0 else None
+    raise ValueError('not a gate rule: %s' % rule)
+
+
+def orb_plan(plan, bars):
+    """The plan moved to the 09:15-09:30 range break when that entry is nearer; None otherwise.
+
+    The stop distance, quantity and R multiples are unchanged, so the risk is the same."""
+    first = [b for b in bars if b[0].time() < RANGE_END]
+    if len(first) < 3 or first[0][0].time() != dt.time(9, 15):
+        return None
+    sign = _sign(plan)
+    level = max(b[2] for b in first) if sign > 0 else min(b[3] for b in first)
+    tick = plan.get('tick') or tick_for(level)
+    up, down = ('up', 'down') if sign > 0 else ('down', 'up')
+    entry = to_tick(level + sign * max(tick, level * 0.001), tick, up)
+    if sign * (entry - plan['entry']) >= 0:
+        return None
+    risk = abs(plan['entry'] - plan['stop'])
+    stop = to_tick(entry - sign * risk, tick, down)
+    risk = abs(entry - stop)
+    return dict(plan, entry=entry, stop=stop, target1=to_tick(entry + sign * risk, tick, up),
+                target2=to_tick(entry + sign * 2 * risk, tick, up),
+                no_chase=to_tick(entry + sign * abs(plan['no_chase'] - plan['entry']), tick, up),
+                risk_per_share=round(risk, 2))
+
+
+def simulate_rules(plan, bars, now, rules=(), market=None, prev_close=None):
+    """simulate() with entry rules applied. Returns (trade, the plan actually traded).
+
+    Gates skip the alert; orb_entry moves the entry nearer. Both wait for the
+    candle ending 09:30 (no entry can fill before then anyway)."""
+    rules = [r for r in rules or () if r in RULES]
+    if not rules or not any(b[0].time() >= dt.time(9, 25) for b in bars or []):
+        return simulate(plan, bars, now), plan
+    for rule in rules:
+        if rule != 'orb_entry':
+            why = rule_gate(rule, plan, bars, market, prev_close)
+            if why:
+                return dict(_trade_base(plan), status='SKIPPED', rule=rule, note='Skipped by rule: %s' % why), plan
+    moved = orb_plan(plan, bars) if 'orb_entry' in rules else None
+    if moved:
+        return dict(simulate(moved, bars, now), rule='orb_entry'), moved
+    return simulate(plan, bars, now), plan
+
+
+def load_rules(state_dir):
+    """Rules india.picks_learn has proven (learning/rules.json); [] when none or unreadable."""
+    try:
+        doc = json.loads((Path(state_dir) / 'learning' / 'rules.json').read_text())
+        return [name for name, r in doc.get('rules', {}).items() if r.get('proven') and name in RULES]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
 def simulate(plan, bars, now, session_close=dt.time(15, 30)):
     """Paper-trade one alert on 5-minute candles, following the alert's own rules.
 
@@ -903,10 +1013,7 @@ def simulate(plan, bars, now, session_close=dt.time(15, 30)):
     E, SL, T1, T2, NC = (S(plan[k]) for k in ('entry', 'stop', 'target1', 'target2', 'no_chase'))
     after, deadline, square = hhmm(plan['entry_after']), hhmm(plan['entry_deadline']), hhmm(plan['square_off'])
     qty = plan['qty']
-    base = {'symbol': plan['symbol'], 'side': plan['side'], 'score': plan['score'], 'qty_planned': qty,
-            'entry_planned': plan['entry'], 'stop': plan['stop'], 'target1': plan['target1'],
-            'target2': plan['target2'], 'no_chase': plan['no_chase'], 'max_loss_planned': plan['max_loss'],
-            'events': [], 'net_pnl': None, 'r_multiple': None}
+    base = _trade_base(plan)
     day = bars[0][0].date() if bars else now.date()
     closed_day = now >= dt.datetime.combine(day, FINAL_AFTER, IST) or now.date() > day
     if not bars:
@@ -1076,13 +1183,14 @@ def settle(cfg, day, now, fetch=None):
         market = fetch(MARKET_INDEX, day, now)
     except (ValueError, OSError, KeyError, TypeError, IndexError):
         market = None      # the review just leaves out NIFTY's move
+    prev_close = (record.get('market') or {}).get('close')
     for plan in record.get('picks', []):
         try:
             bars = fetch(plan['symbol'], day, now)
-            trade = simulate(plan, bars, now)
+            trade, used = simulate_rules(plan, bars, now, plan.get('rules'), market, prev_close)
             trade['traits'] = plan.get('traits') or review.traits(plan)
             try:
-                trade['diagnosis'] = review.diagnose(plan, trade, bars, market)
+                trade['diagnosis'] = review.diagnose(used, trade, bars, market)
             except (ValueError, KeyError, TypeError, IndexError, ZeroDivisionError) as exc:
                 trade['diagnosis'] = {'outcome': None, 'tags': [], 'why': '', 'error': str(exc)}
             trades.append(trade)
@@ -1139,8 +1247,9 @@ def format_scorecard(doc, book):
             lines.append('📚 Active lessons (lower future scores): ' + '; '.join(
                 html.escape(r['evidence']) for r in learned['active']))
         else:
-            lines.append('📚 Learning: %d closed trade(s) so far; a trait needs %d before it can become a lesson.' % (
-                learned['trades'], learned['min_trades']))
+            lines.append('📚 Learning: %d closed trade(s) so far%s; a trait needs %d before it can become a lesson.' % (
+                learned['trades'], ' (%d replayed)' % learned['replayed'] if learned.get('replayed') else '',
+                learned['min_trades']))
         for p in learned['patterns']:
             if p['notable']:
                 lines.append('💡 ' + html.escape(p['suggestion']))
@@ -1240,6 +1349,10 @@ def run_settle(cfg, now, day, calendar, token, chat, dry_run, log):
     updates = notify_updates(cfg, doc, now, token, chat, dry_run, log) if cfg['live_updates'] else []
     if doc['final']:
         text = format_scorecard(doc, ledger(state, cfg))
+        learned = learn_session(cfg, day, now, log) if not dry_run else None
+        if learned:
+            from . import picks_learn
+            text += '\n\n' + picks_learn.note(learned)
         if dry_run:
             print(text)
         elif token and chat:
@@ -1247,6 +1360,20 @@ def run_settle(cfg, now, day, calendar, token, chat, dry_run, log):
             scored.write_text(now.isoformat())
     return {'status': 'FINAL' if doc['final'] else 'PROVISIONAL', 'date': day.isoformat(), 'updates': updates,
             'trades': [{k: t.get(k) for k in ('symbol', 'status', 'net_pnl', 'r_multiple')} for t in doc['trades']]}
+
+
+def learn_session(cfg, day, now, log):
+    """india.picks_learn.update once per final session; never blocks the scorecard."""
+    if cfg['learn_rules'] == 'off':
+        return None
+    from . import picks_learn
+    if (picks_learn.folder(cfg) / ('learned-%s' % day.isoformat())).exists():
+        return None
+    try:
+        return picks_learn.update(cfg, day, now)
+    except Exception as exc:          # learning must never cost the user the scorecard
+        log('stock-pick learning failed for %s: %r' % (day, exc))
+        return None
 
 
 def launchd_settle_plist(label, python, workdir, config, every=600):

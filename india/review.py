@@ -208,7 +208,10 @@ def diagnose(plan, trade, bars, market=None):
 
 
 def closed_trades(state_dir):
-    """Closed trades from FINAL sessions that carry alert-time traits."""
+    """Closed trades from FINAL sessions that carry alert-time traits.
+
+    Also the closed REPLAYED alerts in india.picks_learn's memory (learning/dataset.jsonl),
+    for sessions without a live result, so lessons do not wait months for live trades."""
     out = []
     for path in sorted(Path(state_dir).glob('results-*.json')):
         try:
@@ -220,6 +223,17 @@ def closed_trades(state_dir):
         for t in doc.get('trades') or []:
             if t.get('status') == 'CLOSED' and t.get('traits') and t.get('r_multiple') is not None:
                 out.append(dict(t, session=doc.get('session')))
+    live = {t['session'] for t in out}
+    memory = Path(state_dir) / 'learning' / 'dataset.jsonl'
+    if memory.is_file():
+        for line in memory.read_text().splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if (r.get('source') == 'replay' and r.get('status') == 'CLOSED' and r.get('traits')
+                    and r.get('r_multiple') is not None and r['date'] not in live):
+                out.append(dict(r, session=r['date'], replayed=True))
     return out
 
 
@@ -273,7 +287,8 @@ def lessons(state_dir, min_trades=8, penalty=10, threshold=-0.25, margin=0.25):
     counts = Counter(tag for t in losses for tag in (t.get('diagnosis') or {}).get('tags', []) if tag in SUGGESTIONS)
     patterns = [{'tag': k, 'count': n, 'of': len(losses), 'notable': n >= 3 and n / len(losses) >= 0.3,
                  'suggestion': SUGGESTIONS[k].format(n=n, of=len(losses))} for k, n in counts.most_common()]
-    return {'trades': len(trades), 'min_trades': min_trades, 'penalty': penalty,
+    return {'trades': len(trades), 'replayed': sum(1 for t in trades if t.get('replayed')),
+            'min_trades': min_trades, 'penalty': penalty,
             'active': [r for r in rows if r['status'] == 'active'], 'traits': rows, 'patterns': patterns}
 
 

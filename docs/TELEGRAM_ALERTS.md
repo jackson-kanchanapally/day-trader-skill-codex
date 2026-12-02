@@ -297,6 +297,50 @@ Simulated fills are optimistic in one way and pessimistic in another. Real
 fills can be worse than a candle's close. The stop-first rule, however,
 under-counts some winners.
 
+### Learning from every alert, not only the fills
+
+Most alerts never reach their entry level, so lessons from closed trades
+alone would take months. After each session's scorecard,
+`india.picks_learn` replays every alert of the day on its five-minute
+candles three ways and stores them in `var/state/picks/learning/`:
+
+- **current rules:** what the paper trade did. An alert that never
+  triggered counts as 0R.
+- **with each candidate rule on its own** (fixed in advance; nothing is
+  fitted):
+  - **Gap gate:** skip when the stock opens more than 0.25 ATR against the
+    signal close.
+  - **NIFTY gate:** skip when NIFTY at 09:30 is on the wrong side of its
+    previous close.
+  - **Opening-range entry:** enter on a break of the 09:15-09:30 range
+    when that is nearer than the planned entry. The stop distance,
+    quantity and targets in R stay the same.
+
+A rule is tested on the difference it makes to each alert. Its chance of
+being luck comes from a sign-flip test. It is **proven** only when it has
+changed at least 20 alerts, gained overall and in both the older and newer
+half of memory, and has at most 1.7% chance of luck (5% split across the
+three rules). Until then it is **on probation**: the scorecard shows its
+record and what it would have done today, but it changes nothing.
+
+With `learn_rules` set to `"decide"` (the default), a proven rule is added
+to the morning alert ("Learned rule: skip if ...") and applied to that
+alert's paper trade. `"advise"` keeps every rule in shadow, and `"off"`
+stops this learning.
+
+Start the memory from history once:
+
+```sh
+python3 -m india.picks_learn --seed     # last ~58 sessions (Yahoo's five-minute limit)
+python3 -m india.picks_learn --report   # where each rule stands
+```
+
+Seeding replays the live scorer through `india.picks_backtest`. That replay
+uses today's index list and no results/events filter, so its alerts
+approximate what would have been sent. Sessions that had a live alert keep
+the live alerts. Closed replayed trades also count toward the trait lessons
+above, which keep their own two-standard-error bar.
+
 ## Backtest the scoring
 
 ```sh
