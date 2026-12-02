@@ -511,6 +511,15 @@ class Backtest(unittest.TestCase):
         self.assertEqual(set(feats), set(L.FEATURES))
         self.assertEqual((feats['is_buy'], feats['is_bank'], feats['trend_aligned']), (1.0, 0.0, 0.0))
         self.assertEqual(feats['minutes_after_range'], 0.0)                  # first candle after the 09:15-09:30 range
+        # An account too small for one lot refuses the live trade, but learning and the
+        # every-breakout pass still need the breakout's outcome.
+        small = dict(cfg, capital=1000)
+        rep = B.run(small, dt.datetime.combine(DAY + dt.timedelta(days=1), dt.time(9), IST), DEFAULT_CALENDAR,
+                    daily=daily, intraday=intraday)
+        self.assertEqual(rep['passes']['live']['summary']['trades'], 0)
+        self.assertEqual(rep['passes']['all']['summary']['trades'], 1)
+        (day, trades), = L.collect(small, [DAY], daily, intraday, DEFAULT_CALENDAR)
+        self.assertEqual(len(trades), 1)
 
     def test_walk_forward_learns_only_from_earlier_days(self):
         import random

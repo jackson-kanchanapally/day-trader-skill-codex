@@ -132,7 +132,7 @@ def run(cfg, now, calendar=None, daily=None, intraday=None, log=lambda m: None):
     days = [d for d in days if all(len(intraday[n].get(d) or []) >= 70 for n in names)]
     passes = {
         'live': cfg,
-        'all': dict(cfg, index_fno=dict(fno, min_score=0, _ignore_blockers=True, max_open_trades=3,
+        'all': dict(cfg, capital=None, index_fno=dict(fno, min_score=0, _ignore_blockers=True, max_open_trades=3,
                                        max_daily_loss=1e9, risk_per_trade=1e6, min_option_rr=0.01, send_skips=False)),
     }
     out = dict(sessions=len(days), first=days[0].isoformat() if days else None,

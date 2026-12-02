@@ -151,7 +151,9 @@ def day_trades(doc, day, min_score):
 def collect(cfg, days, daily, intraday, calendar, log=lambda m: None):
     """[(day, trades)] in date order: every breakout traded at full size, guards off (paper)."""
     fno = cfg['index_fno']
-    every = dict(cfg, index_fno=dict(fno, min_score=0, _ignore_blockers=True, max_open_trades=3, max_daily_loss=1e9,
+    # Learning needs every breakout's outcome, whatever the account can afford today:
+    # capital=None turns off the live desk's "premium must fit the capital" check.
+    every = dict(cfg, capital=None, index_fno=dict(fno, min_score=0, _ignore_blockers=True, max_open_trades=3, max_daily_loss=1e9,
                                      risk_per_trade=1e6, min_option_rr=0.01, send_skips=False, learning='off'))
     out = []
     for i, d in enumerate(days):
