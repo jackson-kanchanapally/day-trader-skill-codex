@@ -4,7 +4,7 @@
 
 This project adapts Jake Schincariol's [day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill). The original MIT copyright notice remains in [LICENSE](LICENSE). Original US utilities retained unchanged under `legacy/` supply the reused Wilder RSI and selected scanner, entry, exit, risk, alert and RSS rules. Explicit Indian adapters live in `workflow/`. Modifications include Indian-market providers and calculations, restored file-handoff commands, local paper accounting, Codex coordination, research tooling and the React dashboard.
 
-React, React DOM, Vite and their transitive dependencies retain their own licenses and notices. Dependency versions are locked in `dashboard/package-lock.json`; installation obtains their package license files. The animated agent desk illustrations are implemented in this repository as SVG/React components, without downloaded avatar artwork.
+React, React DOM, Vite and their transitive dependencies retain their own licenses and notices. The dashboard's Index charts use [TradingView Lightweight Charts™](https://github.com/tradingview/lightweight-charts) (Apache-2.0), Copyright © TradingView, Inc., <https://www.tradingview.com/>; as its license requires, the Index charts page footnote carries this notice and a link to tradingview.com. Dependency versions are locked in `dashboard/package-lock.json`; installation obtains their package license files. The animated agent desk illustrations are implemented in this repository as SVG/React components, without downloaded avatar artwork.
 
 ## Market data, filings and news
 

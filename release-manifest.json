@@ -18,7 +18,7 @@
     ".github/workflows/tests.yml", ".github/ISSUE_TEMPLATE/*.yml", ".github/PULL_REQUEST_TEMPLATE.md"
   ],
   "tests": [
-    "tests/test_dashboard.py", "tests/test_dashboard_runner.py", "tests/test_decision_workflow.py", "tests/test_forecast.py", "tests/test_hardening.py",
+    "tests/test_dashboard.py", "tests/test_dashboard_index_charts.py", "tests/test_dashboard_runner.py", "tests/test_decision_workflow.py", "tests/test_forecast.py", "tests/test_hardening.py",
     "tests/test_india.py", "tests/test_nse.py", "tests/test_nse_mcp.py", "tests/test_recorder.py", "tests/test_skill_instructions.py", "tests/test_opportunities.py", "tests/test_repo.py", "tests/test_release.py",
     "tests/test_research_store.py", "tests/test_research_lab.py", "tests/test_research_strategies.py", "tests/test_research_regimes.py",
     "tests/test_execution_golden.py", "tests/test_execution_policy.py", "tests/test_volume_calendar.py", "tests/test_liquidity.py",

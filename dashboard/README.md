@@ -95,6 +95,19 @@ same-origin request and per-server token; cross-origin and rebinding requests
 are rejected. Run controls use the production Python URL above. In Vite
 development, cross-origin POST requests are intentionally rejected.
 
+## Index charts
+
+**Index charts** draws each saved index options desk day (`var/state/index_fno/signals-<day>.json`)
+over the recorder's five-minute NIFTY / BANK NIFTY candles: the opening range, the breakout
+(marked even when it was missed), entry, stop, T1/T2, trade events, the grade with its reasons
+and blockers, and optionally the daily levels (PDH/PDL, CPR, R1/S1). Paths come from
+`config/picks.json` (`index_fno.state_dir`, `recorder.state_dir`). The view only reads files; the
+recorder database is opened read-only. The desk stores only the times of candles it backfilled
+from Yahoo, so those windows are re-read from Yahoo when a day is viewed (cached in memory) and
+drawn faded; if Yahoo is unreachable they stay gaps. The chart library is a separate chunk loaded
+only when this view opens. APIs: `GET /api/index-charts` (saved days) and
+`GET /api/index-charts/<YYYY-MM-DD>`.
+
 ## Independent team
 
 Each specialist has an animated person at a desk: sleeping while queued/dispatched, typing after a recorded running event, and holding a report after a validated review is saved. Completed reviews include BLOCK and UNAVAILABLE outcomes; the verdict badge remains separate. Failed or invalid work shows an attention marker. Click a desk (or focus it and press Enter) to open the agent workspace with its report, numerical evidence, sources and raw JSON. Escape closes it. Open workspaces update with the session, and reduced-motion preferences disable animations.

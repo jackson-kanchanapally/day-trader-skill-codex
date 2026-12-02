@@ -13,6 +13,7 @@ from india.team import (ARTIFACTS, REQUIRED, VERDICTS, _source_check, load_sessi
 from .opportunities import OpportunityStore
 from .research import ResearchStore
 from .journal import paper_journal
+from . import index_charts
 from india import account, alert_switches
 from india.picks import ledger as alert_ledger, load_config as picks_config
 from .runner import CodexRunner, RunnerError
@@ -160,7 +161,14 @@ def record_activity(directory, role, agent_id, state):
     write_json(path/'activity.json',data)
 
 
-def handler(root, workspace=None, runner=None, picks_dir=None):
+def chart_sources():
+    """(index desk state dir, recorder state dir, indices) from config/picks.json."""
+    cfg=picks_settings()
+    absolute=lambda p: Path(p) if Path(p).is_absolute() else REPO/p
+    return absolute(cfg['index_fno']['state_dir']),absolute(cfg['recorder']['state_dir']),cfg['index_fno']['indices']
+
+
+def handler(root, workspace=None, runner=None, picks_dir=None, charts=None):
     workspace=Path(workspace if workspace is not None else Path(root)/'_scanner').resolve()
     research_store=ResearchStore(workspace,root,sessions,session_view)
     opportunity_store=OpportunityStore(workspace,research=research_store)
@@ -213,6 +221,13 @@ def handler(root, workspace=None, runner=None, picks_dir=None):
                     self.respond(200,account_view());return
                 if url=='/api/alert-trades':
                     self.respond(200,alert_ledger(picks_dir or picks_state_dir(),picks_settings()));return
+                if url=='/api/index-charts':
+                    fno_dir,_,indices=(charts or chart_sources())[:3]
+                    self.respond(200,index_charts.listing(fno_dir,indices));return
+                if url.startswith('/api/index-charts/'):
+                    fno_dir,recorder_dir,indices,*fill=charts or chart_sources()
+                    self.respond(200,index_charts.day_view(fno_dir,recorder_dir,unquote(url[len('/api/index-charts/'):]),indices,
+                                                           *fill));return
                 if url=='/api/sessions': self.respond(200,dict(sessions=sessions(root)));return
                 if url.startswith('/api/sessions/'):
                     self.respond(200,session_view(root,unquote(url[len('/api/sessions/'):])));return
@@ -226,6 +241,7 @@ def handler(root, workspace=None, runner=None, picks_dir=None):
                          'Saved research is unavailable, changed or fails evidence binding.' if url.startswith('/api/research') else
                          'Paper ledger is unavailable or failed reconciliation.' if url=='/api/journal' else
                          'Alert paper trades are unavailable.' if url=='/api/alert-trades' else
+                         'Index chart data is unavailable for that day.' if url.startswith('/api/index-charts') else
                          'Session is unavailable, incomplete or changed. Retrying on the next refresh.')
                 self.respond(409,dict(error=message))
 

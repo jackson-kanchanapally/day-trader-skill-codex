@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 import "./desks.css";
@@ -12,6 +12,8 @@ import RunPanel, { useCodexRunner } from "./RunPanel";
 import Research from "./Research";
 import Journal from "./Journal";
 import AlertTrades from "./AlertTrades";
+// Lazy: the chart library downloads only when Index charts is opened.
+const IndexCharts = lazy(() => import("./IndexCharts"));
 
 const names = {
   scanner: "Market scanner",
@@ -221,6 +223,7 @@ function App() {
     research: "Individual research",
     journal: "Trading journal",
     alerts: "Alert trades",
+    charts: "Index charts",
     team: "Agent observatory",
   };
   const [view, setView] = useState("opportunities"),
@@ -404,6 +407,12 @@ function App() {
             <span>✉</span> Alert trades
           </button>
           <button
+            className={`nav-item ${view === "charts" ? "selected" : ""}`}
+            onClick={() => setView("charts")}
+          >
+            <span>◰</span> Index charts
+          </button>
+          <button
             className={`nav-item ${view === "team" ? "selected" : ""}`}
             onClick={() => openTeam()}
           >
@@ -447,6 +456,7 @@ function App() {
             <option value="research">Individual research</option>
             <option value="journal">Trading journal</option>
             <option value="alerts">Alert trades</option>
+            <option value="charts">Index charts</option>
             <option value="team">Agent observatory</option>
           </select>
           <span className="breadcrumb">
@@ -502,6 +512,10 @@ function App() {
             />
           ) : view === "alerts" ? (
             <AlertTrades refreshToken={opportunityRefresh} />
+          ) : view === "charts" ? (
+            <Suspense fallback={<section className="panel empty">Loading charts…</section>}>
+              <IndexCharts />
+            </Suspense>
           ) : view === "journal" ? (
             <Journal
               refreshToken={opportunityRefresh}

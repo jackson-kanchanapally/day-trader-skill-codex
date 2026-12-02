@@ -1,0 +1,82 @@
+.index-charts .ic-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.index-charts .ic-controls select {
+  background: var(--surface-raised);
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.index-charts .ic-panel {
+  padding: 20px 22px;
+  margin-bottom: 16px;
+}
+.index-charts .ic-panel .panel-head {
+  margin-bottom: 8px;
+}
+.index-charts .ic-panel h2 {
+  font-size: 15px;
+}
+.index-charts .ic-chart {
+  height: 380px;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.index-charts .ic-empty {
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+}
+.index-charts .ic-note,
+.index-charts .ic-why {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.index-charts .ic-why {
+  margin: 8px 0 0;
+}
+.index-charts .ic-block {
+  color: var(--amber);
+}
+.index-charts .ic-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.index-charts .ic-facts b {
+  color: var(--lime);
+  font-weight: 600;
+}
+.index-charts .ic-source {
+  margin-left: auto;
+}
+.index-charts .ic-footnote {
+  color: var(--muted);
+  font-size: 12px;
+}
+@media (max-width: 700px) {
+  .index-charts .ic-panel {
+    padding: 16px;
+  }
+  .index-charts .ic-chart {
+    height: 300px;
+  }
+  .index-charts .ic-source {
+    margin-left: 0;
+  }
+}
