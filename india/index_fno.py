@@ -810,11 +810,33 @@ def levels_text(cfg, doc, opening, late=False):
         elif rec.get('status') == 'SKIPPED_RANGE':
             lines.append('%s moved %.2f%% in the first %d minutes: too %s. No trade today.' % (
                 short, rng['width_pct'], cfg['range_minutes'], 'wide' if rng['width_pct'] > cfg['max_range_pct'] else 'narrow'))
+        elif rec.get('status') not in (None, 'WAITING', 'ARMED'):
+            # The day's one breakout has already been decided: its levels no longer trade.
+            lines.append('%s: %s' % (short, done_text(rec, cfg)))
         else:
             up, down = breakout_levels(rng, cfg)
             lines.append('%s: above <b>%s</b> → buy a call · below <b>%s</b> → buy a put' % (short, _whole(up), _whole(down)))
     lines.append('Only a 5-minute candle closing beyond the level counts, until %s.' % cfg['entry_deadline'])
     return '\n'.join(lines)
+
+
+def done_text(rec, cfg):
+    """One line for an index whose breakout has already been decided today."""
+    status, note = rec.get('status'), rec.get('note') or ''
+    import re
+    m = re.match(r'(BUY|SELL) breakout at (\d\d:\d\d)', note)
+    if status == 'MISSED' and m:
+        return 'already broke %s at %s and was seen too late. No trade today.' % (
+            'up' if m.group(1) == 'BUY' else 'down', m.group(2))
+    if status == 'NO_BREAKOUT':
+        return 'no breakout before %s. No trade today.' % cfg['entry_deadline']
+    if status == 'OPEN':
+        return 'trade open (see the trade alert).'
+    if status == 'CLOSED':
+        return 'traded today. Done for the day.'
+    if status.startswith('SKIPPED'):
+        return 'broke out but was not traded: %s' % plain_reason(status, note, cfg)
+    return 'no trade today.'
 
 
 def _nearest(ctx):
@@ -1590,7 +1612,9 @@ def tick(cfg, now, calendar=None, candle_loader=None, context_loader=None, marke
     if fno['message_style'] == 'simple' and doc.get('brief_sent') and not doc.get('levels_sent') \
             and now >= range_end + SETTLE and now < deadline \
             and all((doc['indices'].get(n) or {}).get('status', 'WAITING') != 'WAITING' for n in fno['indices']):
-        out.append((None, 'update', levels_text(fno, doc, opening)))
+        # Only while a level can still trade: a late start must not announce levels already used up.
+        if any((doc['indices'].get(n) or {}).get('status') == 'ARMED' for n in fno['indices']):
+            out.append((None, 'update', levels_text(fno, doc, opening)))
         doc['levels_sent'] = now.isoformat()
     doc['checked_at'] = now.isoformat()
     return doc, (out if tagged else [text for _, _, text in out])

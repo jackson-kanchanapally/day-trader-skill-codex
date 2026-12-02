@@ -1100,6 +1100,28 @@ class SimpleMessages(unittest.TestCase):
             F.save_state(base['index_fno']['state_dir'], doc)
             self.assertFalse([t for t in F.tick(base, at(9, 40), **kw)[1] if "Today's levels" in t])
 
+    def test_levels_used_up_are_not_announced(self):
+        # A restart at 13:18 found the levels unsent, but both breakouts had happened at 10:10.
+        cfg = dict(F.settings(None), contracts=F.CONTRACTS)
+        rng = dict(high=25808.95, low=25646.15, width_pct=0.63)
+        doc = dict(indices={'NIFTY 50': dict(status='MISSED', range=rng, note='SELL breakout at 10:10 seen at 10:29'),
+                            'NIFTY BANK': dict(status='SKIPPED_WEAK', range=rng, note='SELL grade C: S1 only 0.2R away')})
+        text = F.levels_text(cfg, doc, at(9, 15))
+        self.assertNotIn('buy a put', text)
+        self.assertIn('NIFTY: already broke down at 10:10 and was seen too late. No trade today.', text)
+        self.assertIn('BANKNIFTY: broke out but was not traded: a support or resistance level is too close', text)
+        with tempfile.TemporaryDirectory() as d:
+            base = self.base(d)
+            bank = [dict(c, symbol='INDEX:NIFTY BANK') for c in RANGE]
+            kw = self.kw(RANGE + bank)
+            doc, _ = F.tick(base, at(9, 6), **kw)
+            for name in ('NIFTY 50', 'NIFTY BANK'):
+                doc['indices'][name] = dict(status='MISSED', range=rng, note='SELL breakout at 09:50 seen at 10:20')
+            F.save_state(base['index_fno']['state_dir'], doc)
+            doc, texts = F.tick(base, at(10, 30), **kw)
+            self.assertFalse([t for t in texts if "Today's levels" in t])
+            self.assertTrue(doc['levels_sent'])
+
     def test_late_brief_carries_the_levels(self):
         with tempfile.TemporaryDirectory() as d:
             bank = [dict(c, symbol='INDEX:NIFTY BANK') for c in RANGE]
