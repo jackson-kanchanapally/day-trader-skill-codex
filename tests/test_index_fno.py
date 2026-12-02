@@ -41,7 +41,7 @@ BREAKOUT = candle(9, 30, 24070, 24110, 24065, 24100)      # strong close at 2410
 
 # The tests exercise the mechanics on a 15-minute range with the far-side stop and a T2 exit;
 # the defaults (30-minute range, breakout-candle stop, trailing runner) are checked where named.
-LEGACY = dict(range_minutes=15, stop_mode='range', runner='target')
+LEGACY = dict(range_minutes=15, stop_mode='range', runner='target', message_style='detailed')
 
 
 def cfg(budget=100000, **kw):
@@ -1039,6 +1039,94 @@ class DashboardSwitch(unittest.TestCase):
             with post({'name': 'index_fno', 'enabled': True}) as r:
                 self.assertTrue({s['name']: s['enabled'] for s in json.load(r)['switches']}['index_fno'])
             self.assertTrue(S.read(Path(d) / 'state' / S.FILENAME)['index_fno'])
+
+
+class SimpleMessages(unittest.TestCase):
+    def base(self, d, **fno):
+        base = legacy_config()
+        base['capital'] = 5000
+        base['risk_per_trade'] = 250
+        base['recorder'] = dict(base['recorder'], state_dir=str(Path(d) / 'rec'))
+        base['index_fno'] = dict(base['index_fno'], state_dir=str(Path(d) / 'fno'), message_style='simple', **fno)
+        return base
+
+    def kw(self, candles):
+        contexts = {'NIFTY 50': dict(context(), atr=250.0), 'NIFTY BANK': context(close=52000.0, high=52500.0, low=51500.0),
+                    'INDIA VIX': dict(close=13.4)}
+        return dict(calendar=DEFAULT_CALENDAR, candle_loader=lambda *a, **k: [c for c in candles if F._t(c['known_at']) <= k.get('as_of_dt', at(23, 0))],
+                    context_loader=lambda *a: contexts,
+                    market_factory=lambda fno, cal, vix: O.make_market(fno, cal, vix, None),
+                    global_loader=lambda now: {'S&P 500': -1.3})
+
+    def test_brief_is_plain_and_warns_when_capital_cannot_buy_a_lot(self):
+        with tempfile.TemporaryDirectory() as d:
+            doc, texts = F.tick(self.base(d), at(9, 6), **self.kw([]))
+            brief = texts[0]
+            self.assertIn('Options desk · Fri 20 Nov', brief)
+            self.assertIn('Mood: weak overnight (global markets fell) · options are cheap today (VIX 13.4).', brief)
+            self.assertIn('Your money: ₹5,000 · max loss per trade ₹250', brief)
+            self.assertIn('<b>NIFTY</b> closed 24,050 yesterday · trend up', brief)
+            self.assertIn('Support 23,700 · resistance 24,500', brief)
+            self.assertIn('1 lot = 65, about ₹', brief)
+            self.assertIn('⚠️ ₹5,000 cannot buy 1 lot of either', brief)
+            self.assertIn('How today works: at 09:30 you get the levels.', brief)
+            for jargon in ('Γ', 'Θ', 'CPR', 'vega', 'ATR', 'R1'):
+                self.assertNotIn(jargon, brief)
+            self.assertLessEqual(len([l for l in brief.splitlines() if l.strip()]), 12)
+
+    def test_levels_message_once_the_range_is_set(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = self.base(d)
+            bank = [dict(c, symbol='INDEX:NIFTY BANK', open=c['open'] * 2.2, high=c['high'] * 2.2, low=c['low'] * 2.2,
+                         close=c['close'] * 2.2) for c in RANGE]
+            candles = RANGE + bank
+            kw = self.kw(candles)
+            doc, texts = F.tick(base, at(9, 6), **kw)
+            F.save_state(base['index_fno']['state_dir'], doc)
+            doc, texts = F.tick(base, at(9, 34), **kw)
+            levels = [t for t in texts if "Today's levels" in t]
+            self.assertEqual(len(levels), 1, texts)
+            # NIFTY range 24000-24080, buffer max(12.04, 8) = 12.04.
+            self.assertIn('NIFTY: above <b>24,092</b> → buy a call · below <b>23,988</b> → buy a put', levels[0])
+            F.save_state(base['index_fno']['state_dir'], doc)
+            self.assertFalse([t for t in F.tick(base, at(9, 40), **kw)[1] if "Today's levels" in t])
+
+    def test_late_brief_carries_the_levels(self):
+        with tempfile.TemporaryDirectory() as d:
+            bank = [dict(c, symbol='INDEX:NIFTY BANK') for c in RANGE]
+            doc, texts = F.tick(self.base(d), at(10, 52), **self.kw(RANGE + bank))
+            self.assertIn('sent late 10:52', texts[0])
+            self.assertIn('⏰ Sent late: market data was unavailable at 09:05', texts[0])
+            self.assertIn('NIFTY: above <b>24,092</b>', texts[0])
+            self.assertTrue(doc['levels_sent'])
+
+    def test_signal_and_skip_in_plain_words(self):
+        rec, texts = run(RANGE + [BREAKOUT], at(9, 36), ctx=context(), message_style='simple')
+        text = texts[0]
+        self.assertIn('🟢 <b>BUY NIFTY 01 DEC 24100 CE</b> · bullish · grade A', text)
+        self.assertIn("at ≈₹", text)
+        self.assertIn("don't pay more than", text)
+        self.assertIn('🛑 Exit if NIFTY goes below 24,000', text)
+        self.assertIn('🎯 At NIFTY 24,200', text)
+        self.assertIn('move the stop to your entry', text)
+        self.assertIn('Not at target by 10:35? Exit. Everything out by 15:15.', text)
+        for jargon in ('Δ', 'Vega', 'theta', 'CPR', 'IV '):
+            self.assertNotIn(jargon, text)
+        rec, texts = run(RANGE + [BREAKOUT], at(9, 36), ctx=context(), budget=300, message_style='simple')
+        self.assertEqual(rec['status'], 'SKIPPED_OPTION')
+        self.assertIn('NIFTY closed above 24,100 at 09:35 (bullish), but no trade: even the cheapest choice would lose ₹', texts[0])
+        self.assertIn('your limit is ₹300 per trade', texts[0])
+        self.assertIn('index_fno.risk_per_trade', rec['note'])                       # the details stay in the state
+
+    def test_plain_reasons(self):
+        c = dict(cfg(), _budget=250)
+        self.assertIn('too high', F.plain_reason('SKIPPED_VIX', 'x', c))
+        self.assertIn('40% chance', F.plain_reason('SKIPPED_MODEL', 'BUY grade A: learned model P(win) 0.40 is below', c))
+        self.assertIn('one loss and done', F.plain_reason('SKIPPED_RISK', 'BUY grade A: one loss a day: NIFTY already lost', c))
+        self.assertIn('too close', F.plain_reason('SKIPPED_WEAK', 'BUY grade C (40/60): PDH 24,150.0 only 0.5R away', c))
+        self.assertIn('against the daily trend', F.plain_reason('SKIPPED_WEAK', 'grade C: against the daily downtrend', c))
+        self.assertIn('too small for the risk', F.plain_reason('SKIPPED_OPTION', 'ATM buy: reward to T2 only 1.2x', c))
+        self.assertIn('more than your capital', F.plain_reason('SKIPPED_OPTION', 'ATM buy: 1 lot costs ₹15,000 in premium, more than the ₹5,000 capital', c))
 
 
 class Account(unittest.TestCase):

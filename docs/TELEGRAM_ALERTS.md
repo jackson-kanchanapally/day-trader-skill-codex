@@ -701,6 +701,26 @@ breakouts in `var/state/index_fno/learning/dataset.jsonl` and trains
 The first model did not beat chance (see above), so treat its decisions as an
 experiment that this record will confirm or reject.
 
+**Plain messages.** By default (`message_style` "simple") the desk writes
+in plain words:
+
+- **09:05 brief:** the overnight mood and whether options are cheap or
+  expensive; your capital and maximum loss per trade; each index's trend,
+  nearest support and resistance, and the at-the-money call and put prices
+  with the cost of one lot. A warning appears when your capital cannot buy a
+  lot.
+- **Levels (about 09:48):** the exact index levels that trigger a trade, for
+  example "NIFTY: above 25,813 → buy a call · below 25,603 → buy a put", or
+  why an index will not be traded today.
+- **Trade alert:** what to buy, the most to pay, where to exit if wrong, what
+  to do at the first target, the time stop, the maximum loss and the possible
+  gain.
+- **No trade:** what the index did and why it was not traded, in one line.
+
+Every number (Greeks, CPR, the grade's reasons, the option checks) stays in
+the day's state file. `message_style` "detailed" sends the full messages
+instead.
+
 **Trading like a professional.** The desk's rules come from replaying the last
 60 sessions through the engine (option P&L after charges), not from taste:
 

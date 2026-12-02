@@ -121,6 +121,7 @@ DEFAULTS = dict(
     streak_half_after=2,     # this many losing trades in a row halve the size until a winner; null = off
     drawdown_half_r=5.0,     # equity this many R below its peak halves the size; null = off
     global_cues=True,        # overnight US/Asia/crude/rupee moves in the brief (Yahoo, free)
+    message_style='simple',  # simple: plain-language Telegram messages + a 09:45 levels message | detailed: every number
 )
 FINAL = frozenset(('NO_RANGE', 'SKIPPED_RANGE', 'SKIPPED_VIX', 'SKIPPED_EVENT', 'SKIPPED_WEAK', 'SKIPPED_OPTION',
                    'SKIPPED_RISK', 'SKIPPED_MODEL',
@@ -214,6 +215,8 @@ def settings(value=None):
     v = cfg['streak_half_after']
     if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 10):
         raise ValueError('index_fno.streak_half_after must be a whole number from 1 to 10, or null')
+    if cfg['message_style'] not in ('simple', 'detailed'):
+        raise ValueError('index_fno.message_style must be "simple" or "detailed"')
     if cfg['stop_mode'] not in ('range', 'candle'):
         raise ValueError('index_fno.stop_mode must be "range" or "candle"')
     if cfg['runner'] not in ('target', 'trail'):
@@ -686,6 +689,194 @@ def greeks_lines(gk, kind, short):
     ]
 
 
+# --------------------------------------------------------------------------- plain-language messages
+
+def breakout_levels(rng, cfg):
+    """The index levels a five-minute close must clear: (above, below)."""
+    buffer = max(rng['high'] * cfg['breakout_buffer_pct'] / 100, 0.1 * (rng['high'] - rng['low']))
+    return rng['high'] + buffer, rng['low'] - buffer
+
+
+def _whole(x):
+    return '{:,.0f}'.format(x) if x is not None else '—'
+
+
+def plain_reason(status, note, cfg):
+    """Why a breakout was not traded, in plain words (the technical note stays in the state file)."""
+    low = note.lower()
+    if status == 'SKIPPED_VIX':
+        return 'India VIX is too high, so options are too expensive to buy.'
+    if status == 'SKIPPED_MODEL':
+        import re
+        m = re.search(r'p\(win\) ([0-9.]+)', low)
+        return 'the learned model gives it only a %s chance of working.' % (
+            '%.0f%%' % (float(m.group(1)) * 100) if m else 'low')
+    if status == 'SKIPPED_RISK':
+        if 'already open' in low:
+            return 'another trade is already open (one at a time).'
+        if 'one loss a day' in low:
+            return 'there was already a losing trade today (one loss and done).'
+        if 'weekly stop' in low:
+            return 'the weekly loss limit was reached. Back on Monday.'
+        if 'daily loss cap' in low:
+            return 'the daily loss limit was reached.'
+        return note.split(': ', 1)[-1]
+    if status == 'SKIPPED_WEAK':
+        if 'r away' in low:
+            return 'a support or resistance level is too close, so there is no room to profit.'
+        if 'against the daily' in low:
+            return 'it goes against the daily trend and the setup is weak.'
+        return 'the setup is too weak.'
+    if status == 'SKIPPED_OPTION':
+        import re
+        if 'no option price source' in low:
+            return 'option prices are unavailable right now.'
+        needs = [float(v.replace(',', '')) for v in re.findall(r'1 lot risks ₹([0-9,]+)', note)]
+        if needs:
+            return 'even the cheapest choice would lose ₹%s for 1 lot at the stop; your limit is ₹%s per trade.' % (
+                _whole(min(needs)), _whole(cfg.get('_budget')))
+        if 'capital' in low:
+            return '1 lot costs more than your capital.'
+        if 'reward' in low:
+            return 'the possible gain is too small for the risk.'
+        if 'theta' in low:
+            return 'time decay would eat most of the gain.'
+        if 'δ' in low or 'barely follows' in low:
+            return 'the option would barely move with the index.'
+        if 'bid/ask' in low:
+            return 'the option is too illiquid (wide bid/ask).'
+        return 'no option fits the plan.'
+    return note
+
+
+def simple_skip_text(label, rec, status, note, cfg, now):
+    sig = rec.get('signal') or {}
+    if sig.get('entry') is not None:
+        what = '%s closed %s %s at %s (%s), but no trade: ' % (
+            label, 'above' if sig['side'] == 'BUY' else 'below', _whole(sig['entry']), _t(sig['time']).strftime('%H:%M'),
+            'bullish' if sig['side'] == 'BUY' else 'bearish')
+    else:
+        what = '%s: no trade: ' % label
+    return '⚪ <b>%s: no trade</b> · %s\n%s%s' % (label, now.strftime('%H:%M'), what, html.escape(plain_reason(status, note, cfg)))
+
+
+def simple_signal_text(name, sig, opt, cfg, rng, opening, range_end, warning):
+    c = cfg['contracts'][name]
+    side, lots, legs = sig['side'], opt['lots'], opt['legs']
+    model = opt['source'] == 'model'
+    px = (lambda v: '≈₹' + _num(v)) if model else (lambda v: '₹' + _num(v))
+    lot_word = '%d lot%s' % (lots, 's' if lots > 1 else '')
+    if opt['kind'] == 'LONG':
+        buy = 'Buy %s at %s (don\'t pay more than ₹%s)' % (lot_word, px(opt['net']), _num(opt['net'] * 1.08))
+    else:
+        buy = 'Buy the %d %s and sell the %d %s together, %s, for %s net (don\'t pay more than ₹%s)' % (
+            legs[0]['strike'], legs[0]['type'], legs[1]['strike'], legs[0]['type'], lot_word, px(opt['net']),
+            _num(opt['net'] * 1.08))
+    half = lots // 2
+    book = ('sell %d of %d lots, move the stop to your entry' % (half, lots)) if half else 'move the stop to your entry'
+    rest = 'let the rest run with a trailing stop' if cfg['runner'] == 'trail' else 'sell the rest at %s %s' % (
+        c['short'], _whole(sig['target2']))
+    time_stop = (_t(sig['time']) + dt.timedelta(minutes=cfg['time_stop_minutes'])).strftime('%H:%M')
+    lines = [
+        '%s <b>%s %s</b> · %s · grade %s' % ('🟢' if side == 'BUY' else '🔴', 'BUY',
+                                            html.escape(contract_name(name, opt, cfg)),
+                                            'bullish' if side == 'BUY' else 'bearish', sig['grade']),
+        buy + '.',
+        '🛑 Exit if %s goes %s %s (option about %s).' % (c['short'], 'below' if side == 'BUY' else 'above',
+                                                      _whole(sig['stop']), px(opt['stop'])),
+        '🎯 At %s %s (option about %s): %s, %s.' % (c['short'], _whole(sig['target1']), px(opt['t1']), book, rest),
+        '⏱ Not at target by %s? Exit. Everything out by %s.' % (time_stop, cfg['square_off']),
+        '💰 Max loss %s · possible gain about %.1f× that.' % (P.inr(opt['risk'], 0), opt['rr']),
+    ]
+    if model:
+        lines.append('<i>Option prices are estimates; follow the %s levels.</i>' % c['short'])
+    if warning:
+        lines.append('⚠️ %s' % html.escape(warning))
+    lines.append('<i>Paper trade, not advice.</i>')
+    return '\n'.join(lines)
+
+
+def levels_text(cfg, doc, opening, late=False):
+    """The day's trigger levels once the opening range is set."""
+    end = (opening + dt.timedelta(minutes=cfg['range_minutes'])).strftime('%H:%M')
+    lines = [] if late else ['📏 <b>Today\'s levels</b> (first %d minutes, %s-%s)' % (
+        cfg['range_minutes'], opening.strftime('%H:%M'), end)]
+    for name in cfg['indices']:
+        short = cfg['contracts'][name]['short']
+        rec = (doc.get('indices') or {}).get(name) or {}
+        rng = rec.get('range')
+        if not rng:
+            lines.append('%s: no opening range (data missing). No trade today.' % short)
+        elif rec.get('status') == 'SKIPPED_RANGE':
+            lines.append('%s moved %.2f%% in the first %d minutes: too %s. No trade today.' % (
+                short, rng['width_pct'], cfg['range_minutes'], 'wide' if rng['width_pct'] > cfg['max_range_pct'] else 'narrow'))
+        else:
+            up, down = breakout_levels(rng, cfg)
+            lines.append('%s: above <b>%s</b> → buy a call · below <b>%s</b> → buy a put' % (short, _whole(up), _whole(down)))
+    lines.append('Only a 5-minute candle closing beyond the level counts, until %s.' % cfg['entry_deadline'])
+    return '\n'.join(lines)
+
+
+def _nearest(ctx):
+    close = ctx['close']
+    levels = [ctx[k] for k in ('high', 'low', 'r1', 's1', 'r2', 's2') if ctx.get(k)]
+    above = [l for l in levels if l > close]
+    below = [l for l in levels if l < close]
+    return (max(below) if below else None), (min(above) if above else None)
+
+
+def simple_brief_text(cfg, now, contexts, vix, markets_info, warning, late=False, doc=None, desk=None, cues=None):
+    regime, _ = vix_regime(vix, cfg)
+    lines = ['🧭 <b>Options desk · %s</b>%s' % (now.strftime('%a %d %b'), ' · sent late %s' % now.strftime('%H:%M') if late else '')]
+    _, mood = global_read(cues)
+    mood_text = {'risk-off': 'weak overnight (global markets fell)', 'risk-on': 'strong overnight (global markets rose)',
+                 'neutral': 'calm overnight'}.get(mood)
+    vix_text = {'cheap': 'options are cheap today', 'elevated': 'options are expensive today, so the desk prefers spreads',
+                'extreme': 'VIX is too high: no new trades today', 'unknown': 'VIX unavailable'}[regime]
+    lines.append('Mood: %s%s (VIX %s).' % ('%s · ' % mood_text if mood_text else '', vix_text,
+                                          '%.1f' % vix if vix else '—'))
+    budget = cfg.get('_budget')
+    money = 'Your money: %s · max loss per trade %s' % (P.inr(cfg['_capital'], 0) if cfg.get('_capital') else '—',
+                                                         P.inr(budget, 0) if budget else '—')
+    if desk and desk['block']:
+        money += '\n⛔ No new trades: %s' % desk['block']
+    elif desk and desk['notes']:
+        money += ' (half size: %s)' % '; '.join(desk['notes'])
+    lines.append(money)
+    lot_costs = []
+    for name in cfg['indices']:
+        ctx = contexts.get(name)
+        c = cfg['contracts'][name]
+        if not ctx:
+            lines.append('\n<b>%s</b>: levels unavailable' % c['short'])
+            continue
+        support, resistance = _nearest(ctx)
+        lines.append('\n<b>%s</b> closed %s yesterday · trend %s' % (c['short'], _whole(ctx['close']), ctx['trend']))
+        lines.append('Support %s · resistance %s' % (_whole(support), _whole(resistance)))
+        info = markets_info.get(name) or {}
+        atm = info.get('atm')
+        if atm:
+            lot = info.get('lot') or c['lot']
+            cost = min(atm['CE']['ltp'], atm['PE']['ltp']) * lot
+            lot_costs.append(cost)
+            lines.append('Options: %d call ≈₹%s · put ≈₹%s · 1 lot = %d, about %s' % (
+                atm['strike'], _whole(atm['CE']['ltp']), _whole(atm['PE']['ltp']), lot, P.inr(cost, 0)))
+    if lot_costs and cfg.get('_capital') and cfg['_capital'] < min(lot_costs):
+        lines.append('\n⚠️ %s cannot buy 1 lot of either (cheapest about %s). Expect no trades, or only small spreads.' % (
+            P.inr(cfg['_capital'], 0), P.inr(min(lot_costs), 0)))
+    if late:
+        lines.append('\n⏰ Sent late: market data was unavailable at %s. Breakouts before now are skipped.' % cfg['brief_time'])
+        lines.append(levels_text(cfg, doc or {}, dt.datetime.combine(now.date(), dt.time(9, 15), IST), late=True))
+    else:
+        lines.append('\nHow today works: at %s you get the levels. A 5-minute close above → buy a call; below → buy a put. '
+                     'Exit if wrong, take half off at the first target, one loss and done.' % (
+                         (dt.datetime.combine(now.date(), dt.time(9, 15)) + dt.timedelta(minutes=cfg['range_minutes'])).strftime('%H:%M')))
+    if warning:
+        lines.append('⚠️ %s' % html.escape(warning))
+    lines.append('<i>Paper research, not advice.</i>')
+    return '\n'.join(lines)
+
+
 def signal_text(name, sig, opt, cfg, rng, opening, range_end, warning):
     c = cfg['contracts'][name]
     side, lots, lot = sig['side'], opt['lots'], opt['lot']
@@ -772,8 +963,11 @@ def process(name, rec, candles, vix, now, opening, cfg, ctx=None, market=None, c
         rec.update(status=status, note=note)
         if cfg['send_skips'] and status in ('SKIPPED_WEAK', 'SKIPPED_OPTION', 'SKIPPED_VIX', 'SKIPPED_RISK',
                                             'SKIPPED_MODEL'):
-            texts.append('⚪ <b>%s: breakout not traded</b> · %s IST\n%s' % (
-                label, now.strftime('%H:%M'), html.escape(note)))
+            if cfg['message_style'] == 'simple':
+                texts.append(simple_skip_text(label, rec, status, note, cfg, now))
+            else:
+                texts.append('⚪ <b>%s: breakout not traded</b> · %s IST\n%s' % (
+                    label, now.strftime('%H:%M'), html.escape(note)))
 
     if rec.get('status', 'WAITING') == 'WAITING':
         if day.isoformat() in cfg['event_dates']:
@@ -879,7 +1073,8 @@ def process(name, rec, candles, vix, now, opening, cfg, ctx=None, market=None, c
                 skip('SKIPPED_OPTION', '%s grade %s: %s' % (side, grade(score), reason))
                 break
             rec.update(status='OPEN', signal=dict(base, t1_hit=False, legs=[], events=[], option=opt))
-            texts.append(signal_text(name, rec['signal'], opt, cfg, rng, opening, range_end, warning))
+            texts.append((simple_signal_text if cfg['message_style'] == 'simple' else signal_text)(
+                name, rec['signal'], opt, cfg, rng, opening, range_end, warning))
             break
         if rec['status'] == 'ARMED' and now >= deadline + SETTLE:
             rec['status'] = 'NO_BREAKOUT'
@@ -1385,9 +1580,18 @@ def tick(cfg, now, calendar=None, candle_loader=None, context_loader=None, marke
                 doc['global'] = global_loader(now)
             except (ValueError, OSError, KeyError, TypeError):
                 doc['global'] = {}
-        out.insert(0, (None, 'brief', brief_text(fno, now, contexts, vix, info, warning, late=late, doc=doc,
-                                                 desk=desk, cues=doc.get('global'))))
+        builder = simple_brief_text if fno['message_style'] == 'simple' else brief_text
+        out.insert(0, (None, 'brief', builder(fno, now, contexts, vix, info, warning, late=late, doc=doc,
+                                              desk=desk, cues=doc.get('global'))))
         doc['brief_sent'] = now.isoformat()
+        if late:
+            doc['levels_sent'] = now.isoformat()          # the late brief carries the levels
+    # Simple style: once every index's opening range is known, one message with the trigger levels.
+    if fno['message_style'] == 'simple' and doc.get('brief_sent') and not doc.get('levels_sent') \
+            and now >= range_end + SETTLE and now < deadline \
+            and all((doc['indices'].get(n) or {}).get('status', 'WAITING') != 'WAITING' for n in fno['indices']):
+        out.append((None, 'update', levels_text(fno, doc, opening)))
+        doc['levels_sent'] = now.isoformat()
     doc['checked_at'] = now.isoformat()
     return doc, (out if tagged else [text for _, _, text in out])
 

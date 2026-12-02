@@ -104,6 +104,7 @@
     "streak_half_after": 2,
     "drawdown_half_r": 5.0,
     "global_cues": true,
+    "message_style": "simple",
     "rate": 0.065,
     "chain_source": "model",
     "send_skips": true,
